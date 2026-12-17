@@ -2,7 +2,6 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { findBestSnkrdunkId, fetchPricesBySnkrdunkId } from './snkrdunk';
 
 dotenv.config();
 
@@ -248,6 +247,7 @@ app.get('/api/cards/:cardId/prices', async (req, res) => {
         return res.json({ cardId, records: [] });
       }
 
+      const snkrdunkMod: any = await import('./snkrdunk');
       let foundId = extractDirectSnkrdunkId(cardId);
 
       if (foundId) {
@@ -277,7 +277,7 @@ app.get('/api/cards/:cardId/prices', async (req, res) => {
           `[SNKRDUNK JP 精準條件] keyword="${searchKeyword}" | en="${englishName}" | ja="${japaneseName}" | num="${numerator}" | set="${setCode}"`
         );
 
-        foundId = await findBestSnkrdunkId(searchKeyword, {
+        foundId = await snkrdunkMod.findBestSnkrdunkId(searchKeyword, {
           enName: englishName,
           jaName: japaneseName,
           numerator,
@@ -290,7 +290,13 @@ app.get('/api/cards/:cardId/prices', async (req, res) => {
         return res.json({ cardId, records: [] });
       }
 
-      const freshPrices = await fetchPricesBySnkrdunkId(foundId);
+      const fetchPricesFn =
+        snkrdunkMod.fetchPricesBySnkrdunkId ||
+        snkrdunkMod.scrapePricesBySnkrdunkId ||
+        snkrdunkMod.getPricesBySnkrdunkId;
+
+      const freshPrices =
+        typeof fetchPricesFn === 'function' ? await fetchPricesFn(foundId) : [];
 
       if (freshPrices.length > 0) {
         const nowIso = new Date().toISOString();
