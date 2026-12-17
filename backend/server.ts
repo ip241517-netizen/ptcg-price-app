@@ -31,51 +31,95 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, scraperDisabled: DISABLE_SCRAPER });
 });
 
+// 專門處理日文片假名與英文/中文的「精準子字串」判斷，避免 ミュウ 誤中 ミュウツー
+function isExactAliasMatch(text: string, term: string): boolean {
+  const t = text.toLowerCase();
+  const k = term.toLowerCase();
+  if (!t || !k) return false;
+
+  // 若搜尋的是 ミュウ，排除緊接著「ツー」的超夢
+  if (k === 'ミュウ') {
+    const idx = t.indexOf('ミュウ');
+    if (idx === -1) return false;
+    return !t.includes('ミュウツー') || t.replaceAll('ミュウツー', '').includes('ミュウ');
+  }
+
+  // 若搜尋的是 mew，排除 mewtwo
+  if (k === 'mew') {
+    return /\bmew\b/i.test(text);
+  }
+
+  return t.includes(k);
+}
+
 app.get('/api/cards', async (req, res) => {
   const q = String(req.query.q ?? '').trim();
 
   try {
     let query = supabase
       .from('cards')
-      .select('*')
+      .select('id, card_number, name_en, name_ja, name_zh, language, image_url, updated_at')
       .in('language', ['JA', 'ja', 'JP', 'jp', 'Japanese', 'JAPANESE']);
 
-    const { data: aliasRows } = await supabase
-      .from('pokemon_aliases')
-      .select('canonical_en, canonical_ja, canonical_zh, aliases');
+    // 這次搜尋實際對應到的「精準別名群組」
+    const exactTerms = new Set<string>();
+    let matchedAliasRows: any[] = [];
 
-    const terms = new Set<string>();
     if (q) {
-      terms.add(q);
+      const qLower = q.toLowerCase();
+      exactTerms.add(q);
+
+      const { data: aliasRows } = await supabase
+        .from('pokemon_aliases')
+        .select('canonical_en, canonical_ja, canonical_zh, aliases');
 
       if (aliasRows && aliasRows.length > 0) {
-        const qLower = q.toLowerCase();
-        for (const row of aliasRows) {
-          const hitCanonical =
-            row.canonical_en?.toLowerCase().includes(qLower) ||
-            row.canonical_ja?.toLowerCase().includes(qLower) ||
-            row.canonical_zh?.toLowerCase().includes(qLower);
+        // 先找「完全等於」的寶可夢（例如搜 "月亮伊布" 只命中 Umbreon，不會誤命中 "伊布" Eevee）
+        const strictMatches = aliasRows.filter((row: any) => {
+          const allNames = [
+            row.canonical_en,
+            row.canonical_ja,
+            row.canonical_zh,
+            ...(Array.isArray(row.aliases) ? row.aliases : []),
+          ]
+            .filter(Boolean)
+            .map((s: string) => s.trim().toLowerCase());
 
-          const hitAlias = Array.isArray(row.aliases)
-            ? row.aliases.some(
-                (a: string) =>
-                  a.toLowerCase().includes(qLower) || qLower.includes(a.toLowerCase())
-              )
-            : false;
+          return allNames.includes(qLower);
+        });
 
-          if (hitCanonical || hitAlias) {
-            if (row.canonical_en) terms.add(row.canonical_en);
-            if (row.canonical_ja) terms.add(row.canonical_ja);
-            if (row.canonical_zh) terms.add(row.canonical_zh);
-            if (Array.isArray(row.aliases)) {
-              for (const a of row.aliases) terms.add(a);
+        // 如果有完全命中，只用完全命中的別名組；否則才退回「包含搜尋詞」且不讓短詞反吞長詞
+        matchedAliasRows =
+          strictMatches.length > 0
+            ? strictMatches
+            : aliasRows.filter((row: any) => {
+                const allNames = [
+                  row.canonical_en,
+                  row.canonical_ja,
+                  row.canonical_zh,
+                  ...(Array.isArray(row.aliases) ? row.aliases : []),
+                ]
+                  .filter(Boolean)
+                  .map((s: string) => s.trim().toLowerCase());
+
+                // 只允許別名包含 qLower（例如搜 "皮卡" 可以找到 "皮卡丘"），不允許 qLower 包含短別名
+                return allNames.some((name: string) => name.includes(qLower));
+              });
+
+        for (const row of matchedAliasRows) {
+          if (row.canonical_en) exactTerms.add(row.canonical_en);
+          if (row.canonical_ja) exactTerms.add(row.canonical_ja);
+          if (row.canonical_zh) exactTerms.add(row.canonical_zh);
+          if (Array.isArray(row.aliases)) {
+            for (const a of row.aliases) {
+              if (a) exactTerms.add(String(a).trim());
             }
           }
         }
       }
 
       const orConditions: string[] = [];
-      for (const term of terms) {
+      for (const term of exactTerms) {
         const clean = term.replace(/[%_,]/g, '').trim();
         if (!clean) continue;
         orConditions.push(`name_en.ilike.%${clean}%`);
@@ -89,26 +133,78 @@ app.get('/api/cards', async (req, res) => {
       }
     }
 
-    const { data, error } = await query.limit(100);
+    // 稍微放寬 SQL 撈取筆數給後端做精準過濾，避免目標卡被 limit(100) 截掉
+    const { data, error } = await query.limit(q ? 400 : 100);
     if (error) {
       return res.status(500).json({ error: error.message });
     }
 
-    const { data: pricedRows } = await supabase
-      .from('price_records')
-      .select('card_id')
-      .limit(5000);
-    const pricedCardIds = new Set((pricedRows ?? []).map((r: any) => r.card_id));
+    let results = data ?? [];
 
-    const sorted = (data ?? []).sort((a: any, b: any) => {
-      const aHasPrice = pricedCardIds.has(a.id) ? 1 : 0;
-      const bHasPrice = pricedCardIds.has(b.id) ? 1 : 0;
-      if (aHasPrice !== bHasPrice) return bHasPrice - aHasPrice;
+    // 後端精準過濾：去掉「夢幻誤中超夢」、「月亮伊布誤中其他伊布」
+    if (q && results.length > 0) {
+      const qLower = q.toLowerCase();
+      const targetTerms = Array.from(exactTerms);
 
-      const aNum = Number(String(a.card_number || '0').split('/')[0]) || 0;
-      const bNum = Number(String(b.card_number || '0').split('/')[0]) || 0;
-      return bNum - aNum;
-    });
+      results = results.filter((card: any) => {
+        const zh = String(card.name_zh || '');
+        const ja = String(card.name_ja || '');
+        const en = String(card.name_en || '');
+        const num = String(card.card_number || '');
+
+        // 卡號直接命中
+        if (num.toLowerCase().includes(qLower)) return true;
+
+        // 只要符合任何一個精準目標詞（含 ミュウ / mew 保護機制）
+        return targetTerms.some(
+          (term) =>
+            isExactAliasMatch(zh, term) ||
+            isExactAliasMatch(ja, term) ||
+            isExactAliasMatch(en, term)
+        );
+      });
+    }
+
+    // 只針對這次撈出來的卡片 ID 去查有沒有報價紀錄，速度比撈 5000 筆快非常多
+    const cardIds = results.map((r: any) => r.id);
+    const pricedCardIds = new Set<string>();
+    if (cardIds.length > 0) {
+      const { data: pricedRows } = await supabase
+        .from('price_records')
+        .select('card_id')
+        .in('card_id', cardIds);
+      for (const r of pricedRows ?? []) {
+        pricedCardIds.add(r.card_id);
+      }
+    }
+
+    // 精準度 + 有報價 + 卡號排序
+    const sorted = results
+      .sort((a: any, b: any) => {
+        if (q) {
+          const scoreCard = (card: any) => {
+            const ql = q.toLowerCase();
+            const zh = String(card.name_zh || '').toLowerCase();
+            const ja = String(card.name_ja || '').toLowerCase();
+            const en = String(card.name_en || '').toLowerCase();
+            if (zh === ql || ja === ql || en === ql) return 100;
+            if (zh.startsWith(ql) || ja.startsWith(ql) || en.startsWith(ql)) return 80;
+            if (zh.includes(ql) || ja.includes(ql) || en.includes(ql)) return 60;
+            return 40;
+          };
+          const sDiff = scoreCard(b) - scoreCard(a);
+          if (sDiff !== 0) return sDiff;
+        }
+
+        const aHasPrice = pricedCardIds.has(a.id) ? 1 : 0;
+        const bHasPrice = pricedCardIds.has(b.id) ? 1 : 0;
+        if (aHasPrice !== bHasPrice) return bHasPrice - aHasPrice;
+
+        const aNum = Number(String(a.card_number || '0').split('/')[0]) || 0;
+        const bNum = Number(String(b.card_number || '0').split('/')[0]) || 0;
+        return bNum - aNum;
+      })
+      .slice(0, 100);
 
     return res.json({ data: sorted });
   } catch (err: any) {
