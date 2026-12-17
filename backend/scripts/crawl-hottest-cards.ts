@@ -28,8 +28,8 @@ if (!SUPABASE_URL || !SUPABASE_KEY) {
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // 分批抓取設定（可依目前進度調整起始與結束頁數）
-const START_PAGE = 1;
-const END_PAGE = 50;
+const START_PAGE = 121;
+const END_PAGE = 201;
 const SYNC_POKEAPI_ON_START = false;
 
 const BASE_SEARCH_URL =

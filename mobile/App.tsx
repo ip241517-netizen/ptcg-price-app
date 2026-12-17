@@ -27,13 +27,9 @@ import Svg, {
 } from 'react-native-svg';
 
 // 請改成你電腦在區網的 IPv4 位址（在 Windows 終端機輸入 ipconfig 可查看）
-const LAN_IP = '192.168.1.123';
+const RENDER_API_URL = 'https://ptcg-price-app-wcec.onrender.com';
 const API_BASE_URL =
-  Platform.OS === 'android'
-    ? 'http://10.0.2.2:3001'
-    : Platform.OS === 'ios'
-      ? `http://${LAN_IP}:3001`
-      : process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001';
+  (process.env.EXPO_PUBLIC_API_URL || RENDER_API_URL).replace(/\/+$/, '');
 
 // 請將 Logo 圖檔放置於 mobile/assets/bulldog-boss-logo.png
 const BRAND_LOGO = require('./assets/bulldog-boss-logo.png');

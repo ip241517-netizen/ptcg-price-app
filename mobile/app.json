@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "mobile",
+    "name": "PokéSlab 日文卡行情",
     "slug": "mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -19,6 +19,8 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "name": "PokéSlab 日文卡行情",
+      "shortName": "PokéSlab",
       "favicon": "./assets/favicon.png"
     }
   }
